@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: qbittorrent-wireguard-config
+type: Opaque
+stringData:
+  wg0.conf: |
+    [Interface]
+    PrivateKey = replace-me
+    Address = 10.64.0.2/32
+    DNS = 10.64.0.1
+
+    [Peer]
+    PublicKey = replace-me
+    AllowedIPs = 0.0.0.0/0, ::/0
+    Endpoint = 203.0.113.10:51820
+    PersistentKeepalive = 25
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qbittorrent-config
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qbittorrent-downloads
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qbittorrent-wireguard
+spec:
+  selector:
+    app: qbittorrent-wireguard
+  ports:
+    - name: webui
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+    - name: bittorrent-tcp
+      port: 6881
+      targetPort: 6881
+      protocol: TCP
+    - name: bittorrent-udp
+      port: 6881
+      targetPort: 6881
+      protocol: UDP
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qbittorrent-wireguard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qbittorrent-wireguard
+  template:
+    metadata:
+      labels:
+        app: qbittorrent-wireguard
+    spec:
+      securityContext:
+        sysctls:
+          - name: net.ipv4.conf.all.src_valid_mark
+            value: "1"
+      containers:
+        - name: qbittorrent-wireguard
+          image: ghcr.io/your-org/qbittorrent-wireguard:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: webui
+              containerPort: 8080
+            - name: bittorrent
+              containerPort: 6881
+              protocol: TCP
+            - name: bittorrent-udp
+              containerPort: 6881
+              protocol: UDP
+          env:
+            - name: WG_CONFIG
+              value: /config/wireguard/wg0.conf
+            - name: WEBUI_PORT
+              value: "8080"
+            - name: HEALTH_MAX_STALE
+              value: "180"
+            - name: MONITOR_INTERVAL
+              value: "20"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add:
+                - NET_ADMIN
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/healthcheck.sh
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command:
+                - /usr/local/bin/healthcheck.sh
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 12
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/healthcheck.sh
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: downloads
+              mountPath: /downloads
+            - name: wireguard-config
+              mountPath: /config/wireguard/wg0.conf
+              subPath: wg0.conf
+              readOnly: true
+            - name: tun-device
+              mountPath: /dev/net/tun
+            - name: tmp
+              mountPath: /tmp
+            - name: run
+              mountPath: /run
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: qbittorrent-config
+        - name: downloads
+          persistentVolumeClaim:
+            claimName: qbittorrent-downloads
+        - name: wireguard-config
+          secret:
+            secretName: qbittorrent-wireguard-config
+        - name: tun-device
+          hostPath:
+            path: /dev/net/tun
+            type: CharDevice
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
